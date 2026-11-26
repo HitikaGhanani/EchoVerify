@@ -1,0 +1,29 @@
+{
+  "split": "eval",
+  "is_held_out": true,
+  "applied_fixed_threshold": 0.8068267703056335,
+  "checkpoint_epoch": 3,
+  "metrics": {
+    "accuracy": 0.8827294804666115,
+    "precision": 0.9992986368377513,
+    "recall": 0.8698381390689083,
+    "f1": 0.9300850294590252,
+    "roc_auc": 0.9621689216208905,
+    "eer": 0.074763125997242,
+    "eer_threshold": 0.08174271136522293,
+    "operating_threshold": 0.8068267703056335,
+    "genuine_speech_fpr": 0.005302515295717199,
+    "spoof_fnr": 0.1301618609310917,
+    "confusion_matrix": {
+      "tn": 7316,
+      "fp": 39,
+      "fn": 8315,
+      "tp": 55567
+    },
+    "sample_counts": {
+      "total": 71237,
+      "bonafide": 7355,
+      "spoof": 63882
+    }
+  }
+}

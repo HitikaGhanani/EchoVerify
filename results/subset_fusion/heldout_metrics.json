@@ -1,0 +1,90 @@
+{
+  "raw_binary": {
+    "accuracy": 0.8437048163173632,
+    "precision": 0.9928245758277898,
+    "recall": 0.8317209855671394,
+    "f1": 0.9051602241946201,
+    "roc_auc": 0.9422970432121716,
+    "eer": 0.12257239198095757,
+    "eer_threshold": 0.30221304297447205,
+    "operating_threshold": 0.43709680438041687,
+    "genuine_speech_fpr": 0.0522093813732155,
+    "spoof_fnr": 0.16827901443286059,
+    "confusion_matrix": {
+      "tn": 6971,
+      "fp": 384,
+      "fn": 10750,
+      "tp": 53132
+    },
+    "sample_counts": {
+      "total": 71237,
+      "bonafide": 7355,
+      "spoof": 63882
+    }
+  },
+  "fused_binary": {
+    "accuracy": 0.822760644047335,
+    "precision": 0.9956101334364726,
+    "recall": 0.8059077674462289,
+    "f1": 0.8907709876115995,
+    "roc_auc": 0.9432742421865468,
+    "eer": 0.12179664043649822,
+    "eer_threshold": 0.3088059467999486,
+    "operating_threshold": 0.5162967529269533,
+    "genuine_speech_fpr": 0.030863358259687286,
+    "spoof_fnr": 0.194092232553771,
+    "confusion_matrix": {
+      "tn": 7128,
+      "fp": 227,
+      "fn": 12399,
+      "tp": 51483
+    },
+    "sample_counts": {
+      "total": 71237,
+      "bonafide": 7355,
+      "spoof": 63882
+    }
+  },
+  "raw_review": {
+    "lower_cutoff": 0.256551593542099,
+    "upper_cutoff": 0.6154866218566896,
+    "genuine_flag_rate": 0.018898708361658734,
+    "spoof_low_score_rate": 0.1022353714661407,
+    "genuine_review_rate": 0.1567641060503059,
+    "spoof_review_rate": 0.11695000156538618,
+    "review_rate": 0.12106068475651698,
+    "matrix": [
+      [
+        6063,
+        1153,
+        139
+      ],
+      [
+        6531,
+        7471,
+        49880
+      ]
+    ]
+  },
+  "fused_review": {
+    "lower_cutoff": 0.24777464055260875,
+    "upper_cutoff": 0.573504537185688,
+    "genuine_flag_rate": 0.021753908905506457,
+    "spoof_low_score_rate": 0.09159074543689928,
+    "genuine_review_rate": 0.18218898708361658,
+    "spoof_review_rate": 0.12004946620331236,
+    "review_rate": 0.12646517961171863,
+    "matrix": [
+      [
+        5855,
+        1340,
+        160
+      ],
+      [
+        5851,
+        7669,
+        50362
+      ]
+    ]
+  }
+}

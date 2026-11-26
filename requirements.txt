@@ -19,3 +19,7 @@ tqdm
 matplotlib
 streamlit
 
+
+# Notebook execution
+ipykernel
+nbconvert

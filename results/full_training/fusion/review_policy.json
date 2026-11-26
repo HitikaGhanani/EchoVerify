@@ -1,0 +1,126 @@
+{
+  "policy": {
+    "raw_weight": 0.7,
+    "trimmed_weight": 0.3,
+    "intercept": 0.0,
+    "binary_cutoff": 0.8437752343675041,
+    "lower_cutoff": 0.4182120281136283,
+    "upper_cutoff": 0.9776540694755227
+  },
+  "development": {
+    "seed": 42,
+    "fit_recordings": 19812,
+    "validation_recordings": 5032,
+    "fit_speakers": [
+      "LA_0069",
+      "LA_0070",
+      "LA_0071",
+      "LA_0072",
+      "LA_0073",
+      "LA_0074",
+      "LA_0075",
+      "LA_0077",
+      "LA_0100",
+      "LA_0102",
+      "LA_0105",
+      "LA_0106",
+      "LA_0107",
+      "LA_0108"
+    ],
+    "validation_speakers": [
+      "LA_0076",
+      "LA_0078",
+      "LA_0099",
+      "LA_0101",
+      "LA_0103",
+      "LA_0104"
+    ],
+    "validation_genuine": 700,
+    "validation_spoof": 4332,
+    "selected_model": "blend_0.3",
+    "candidates": {
+      "raw_only": {
+        "parameters": [
+          1.0,
+          0.0,
+          0.0
+        ],
+        "validation_roc_auc": 0.9992309721672602
+      },
+      "blend_0.1": {
+        "parameters": [
+          0.9,
+          0.1,
+          0.0
+        ],
+        "validation_roc_auc": 0.9993381480015828
+      },
+      "blend_0.2": {
+        "parameters": [
+          0.8,
+          0.2,
+          0.0
+        ],
+        "validation_roc_auc": 0.9994163039176889
+      },
+      "blend_0.3": {
+        "parameters": [
+          0.7,
+          0.3,
+          0.0
+        ],
+        "validation_roc_auc": 0.9994710460361429
+      },
+      "blend_0.4": {
+        "parameters": [
+          0.6,
+          0.4,
+          0.0
+        ],
+        "validation_roc_auc": 0.9994693971771534
+      },
+      "blend_0.5": {
+        "parameters": [
+          0.5,
+          0.5,
+          0.0
+        ],
+        "validation_roc_auc": 0.9993935496636328
+      },
+      "fitted_logistic": {
+        "parameters": [
+          1.250142703139065,
+          -0.025166940499836265,
+          -1.5069574751214483
+        ],
+        "validation_roc_auc": 0.9992105263157895
+      }
+    },
+    "target_per_class_decisive_error": 0.05,
+    "validation_review": {
+      "lower_cutoff": 0.4182120281136283,
+      "upper_cutoff": 0.9776540694755227,
+      "genuine_flag_rate": 0.0,
+      "spoof_low_score_rate": 0.002077562326869806,
+      "genuine_review_rate": 0.05,
+      "spoof_review_rate": 0.04778393351800554,
+      "review_rate": 0.04809220985691574,
+      "matrix": [
+        [
+          665,
+          35,
+          0
+        ],
+        [
+          9,
+          207,
+          4116
+        ]
+      ]
+    },
+    "raw_validation_cutoffs": [
+      0.4364232420921326,
+      0.9921103119850159
+    ]
+  }
+}

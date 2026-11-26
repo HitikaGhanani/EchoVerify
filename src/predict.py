@@ -18,6 +18,7 @@ import torch
 
 from src.data.preprocessing import AudioPreprocessor, PreprocessConfig
 from src.models.cnn import EchoVerifyCNN
+from src.review_policy import ReviewPolicy
 
 
 class EchoVerifyPredictor:
@@ -87,16 +88,15 @@ class EchoVerifyPredictor:
         # Convert to tensor: (1, 64000)
         tensor_wave = torch.from_numpy(processed_waveform).unsqueeze(0).to(self.device)
 
-        # Forward pass
-        logit = float(self.model(tensor_wave).item())
+        # Use the same features for prediction and visualization.
+        spectrogram_tensor = self.model.spectrogram_extractor(tensor_wave)
+        logit = float(self.model(spectrogram_tensor, is_spectrogram=True).item())
         raw_score = float(torch.sigmoid(torch.tensor(logit)).item())
 
         threshold = custom_threshold if custom_threshold is not None else self.operating_threshold
         is_synthetic = bool(raw_score >= threshold)
         predicted_label = "Synthetic" if is_synthetic else "Genuine"
 
-        # Compute log-Mel spectrogram for visualization
-        spectrogram_tensor = self.model.spectrogram_extractor(tensor_wave)
         spectrogram_np = spectrogram_tensor.squeeze().cpu().numpy()
 
         return {
@@ -111,6 +111,28 @@ class EchoVerifyPredictor:
             "processed_waveform": processed_waveform,
             "log_mel_spectrogram": spectrogram_np,
             "benchmark_metrics": self.checkpoint.get("dev_metrics"),
+        }
+
+
+class ReviewPredictor:
+    """Apply the saved review policy to two frozen CNN checkpoints."""
+
+    def __init__(self, raw_path: Path, trimmed_path: Path, policy_path: Path, device=None):
+        self.raw = EchoVerifyPredictor(raw_path, device=device)
+        self.trimmed = EchoVerifyPredictor(trimmed_path, device=device)
+        self.policy = ReviewPolicy.load(policy_path)
+        if (self.raw.prep_config.mode, self.trimmed.prep_config.mode) != ("raw", "trimmed"):
+            raise ValueError("The review model requires a raw checkpoint and a trimmed checkpoint.")
+
+    def predict(self, audio: bytes) -> Dict[str, Any]:
+        raw = self.raw.predict(audio)
+        trimmed = self.trimmed.predict(audio)
+        score = float(self.policy.score(raw["logit"], trimmed["logit"]))
+        return {
+            "raw": raw,
+            "trimmed": trimmed,
+            "score": score,
+            "decision": self.policy.decide(score),
         }
 
 

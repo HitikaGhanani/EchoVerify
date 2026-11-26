@@ -1,0 +1,83 @@
+{
+  "args": {
+    "data_root": "/blue/eee6778/hghanani/EchoVerify/data/LA",
+    "mode": "raw",
+    "trim_top_db": 30.0,
+    "epochs": 3,
+    "batch_size": 32,
+    "lr": 0.001,
+    "seed": 42,
+    "max_train_samples": 0,
+    "max_dev_samples": 0,
+    "smoke_run": false,
+    "device": "cuda",
+    "num_workers": 0,
+    "output_dir": "results/full_d3/raw",
+    "checkpoint_dir": "checkpoints/full_d3/raw"
+  },
+  "preprocessing": {
+    "sample_rate": 16000,
+    "target_duration_sec": 4.0,
+    "mode": "raw",
+    "trim_top_db": 30.0,
+    "crop_mode": "first",
+    "pad_mode": "zero",
+    "n_mels": 64,
+    "n_fft": 512,
+    "hop_length": 160,
+    "target_samples": 64000
+  },
+  "train_statistics": {
+    "total_clips": 25380,
+    "bonafide_count": 2580,
+    "spoof_count": 22800,
+    "spoof_ratio": 8.8372,
+    "attack_distribution": {
+      "A01": 3800,
+      "A02": 3800,
+      "A03": 3800,
+      "A04": 3800,
+      "A05": 3800,
+      "A06": 3800,
+      "-": 2580
+    }
+  },
+  "dev_statistics": {
+    "total_clips": 24844,
+    "bonafide_count": 2548,
+    "spoof_count": 22296,
+    "spoof_ratio": 8.7504,
+    "attack_distribution": {
+      "A01": 3716,
+      "A02": 3716,
+      "A03": 3716,
+      "A04": 3716,
+      "A05": 3716,
+      "A06": 3716,
+      "-": 2548
+    }
+  },
+  "best_epoch_metrics": {
+    "accuracy": 0.9921912735469328,
+    "precision": 0.9990967392286153,
+    "recall": 0.9921959095801938,
+    "f1": 0.9956343669832126,
+    "roc_auc": 0.9996530377075894,
+    "eer": 0.007826691991692754,
+    "eer_threshold": 0.8068267703056335,
+    "operating_threshold": 0.8068267703056335,
+    "genuine_speech_fpr": 0.007849293563579277,
+    "spoof_fnr": 0.007804090419806243,
+    "confusion_matrix": {
+      "tn": 2528,
+      "fp": 20,
+      "fn": 174,
+      "tp": 22122
+    },
+    "sample_counts": {
+      "total": 24844,
+      "bonafide": 2548,
+      "spoof": 22296
+    }
+  }
+}

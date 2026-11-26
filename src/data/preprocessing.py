@@ -172,7 +172,7 @@ class AudioPreprocessor:
     ) -> Tuple[np.ndarray, int]:
         """Load audio into a 1D float32 numpy array and return (audio, sample_rate).
 
-        Uses SoundFile as primary reader; falls back to librosa if needed.
+        Uses SoundFile to decode the input.
         """
         if isinstance(audio_source, (str, Path)):
             audio_path = Path(audio_source)
@@ -190,11 +190,8 @@ class AudioPreprocessor:
 
         # Convert to mono
         if data.ndim > 1:
-            # Check axis: usually (samples, channels)
-            if data.shape[0] < data.shape[1]:
-                data = np.mean(data, axis=0)
-            else:
-                data = np.mean(data, axis=1)
+            # SoundFile always returns (frames, channels).
+            data = np.mean(data, axis=1)
 
         data = np.asarray(data, dtype=np.float32)
         return data, int(sr)

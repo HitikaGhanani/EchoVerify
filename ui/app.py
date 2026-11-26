@@ -1,13 +1,14 @@
-"""EchoVerify: Streamlit Audio Deepfake Screening Interface."""
-
+"""Local Streamlit interface for EchoVerify audio deepfake screening."""
 from __future__ import annotations
 
+import hashlib
+import io
+import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
-# Ensure repository root is on sys.path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -16,68 +17,142 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import soundfile as sf
 import streamlit as st
 
-from src.predict import EchoVerifyPredictor
+from src.predict import ReviewPredictor
+
+MAX_BYTES = 25 * 1024 * 1024
+MAX_SECONDS = 60
+VALID_FORMATS = {"WAV", "WAVEX", "FLAC", "MP3", "OGG"}
 
 
 @st.cache_resource
-def _get_cached_predictor(checkpoint_str: str) -> EchoVerifyPredictor:
-    """Internal helper to cache loaded model predictors."""
-    return EchoVerifyPredictor(checkpoint_path=Path(checkpoint_str))
+def load_predictor(raw: Path, trimmed: Path, policy: Path, revisions: Tuple[Tuple[int, int], ...]) -> ReviewPredictor:
+    """Load ReviewPredictor, caching based on file revisions for auto-reload on change."""
+    return ReviewPredictor(raw, trimmed, policy)
 
 
-def load_predictor(checkpoint_path: str) -> Optional[EchoVerifyPredictor]:
-    """Load the EchoVerify predictor without caching None when missing."""
-    cp = Path(checkpoint_path)
-    if not cp.exists():
-        return None
+def validate_audio(content: bytes) -> sf.SoundFile:
+    """Validate audio bytes for format, length, and readability."""
+    if not content:
+        raise ValueError("This file is empty. Choose a WAV, FLAC, or MP3 recording.")
+    if len(content) > MAX_BYTES:
+        raise ValueError("This file is over 25 MB. Upload a smaller excerpt.")
     try:
-        return _get_cached_predictor(str(cp.resolve()))
-    except Exception as e:
-        st.error(f"Failed to load checkpoint at `{checkpoint_path}`: {e}")
-        return None
+        metadata = sf.info(io.BytesIO(content))
+    except (sf.LibsndfileError, ValueError, RuntimeError) as error:
+        raise ValueError("This recording could not be opened. Export it as WAV, FLAC, or MP3 and try again.") from error
+    if metadata.format not in VALID_FORMATS or metadata.frames < 1:
+        raise ValueError(f"Unsupported format '{metadata.format}'. Choose a WAV, FLAC, or MP3 recording.")
+    if metadata.duration > MAX_SECONDS:
+        raise ValueError(f"Recording exceeds 60 seconds ({metadata.duration:.1f} s). Upload a shorter excerpt.")
+    return metadata
 
 
-def plot_waveform_and_spectrogram(
-    waveform: np.ndarray,
-    spectrogram: np.ndarray,
-    sr: int = 16000,
-) -> plt.Figure:
-    """Generate waveform and log-Mel spectrogram plots."""
-    fig, (ax_wave, ax_spec) = plt.subplots(2, 1, figsize=(10, 5.5), sharex=False)
+def plot_audio(result: dict, sample_rate: int) -> plt.Figure:
+    """Plot waveform and log-Mel spectrogram for the processed audio."""
+    waveform = result["processed_waveform"]
+    spectrogram = result["log_mel_spectrogram"]
+    duration = len(waveform) / sample_rate
+    fig, (wave, mel) = plt.subplots(2, 1, figsize=(9, 4.0), sharex=True, layout="constrained")
 
-    # Waveform plot
-    time_axis = np.arange(len(waveform)) / sr
-    ax_wave.plot(time_axis, waveform, color="#2B6CB0", linewidth=0.8)
-    ax_wave.set_title("Standardized Audio Waveform (16 kHz Mono, 4.0s)", fontsize=11, fontweight="bold")
-    ax_wave.set_xlabel("Time (seconds)", fontsize=9)
-    ax_wave.set_ylabel("Amplitude", fontsize=9)
-    ax_wave.set_xlim(0, len(waveform) / sr)
-    ax_wave.grid(True, linestyle="--", alpha=0.4)
+    wave.plot(np.arange(len(waveform)) / sample_rate, waveform, color="#17776b", linewidth=0.7)
+    wave.set(ylabel="Amplitude", title="Model input waveform")
+    wave.grid(True, linestyle="--", alpha=0.3)
 
-    # Spectrogram plot
-    cax = ax_spec.imshow(
-        spectrogram,
-        aspect="auto",
-        origin="lower",
-        cmap="viridis",
-        extent=[0, len(waveform) / sr, 0, sr / 2],
-    )
-    fig.colorbar(cax, ax=ax_spec, format="%+.0f dB", pad=0.02)
-    ax_spec.set_title("Log-Mel Spectrogram (64 Mel Bands, n_fft=512, hop=160)", fontsize=11, fontweight="bold")
-    ax_spec.set_xlabel("Time (seconds)", fontsize=9)
-    ax_spec.set_ylabel("Frequency (Hz)", fontsize=9)
-
-    plt.tight_layout()
+    mel.imshow(spectrogram, aspect="auto", origin="lower", cmap="viridis",
+               extent=(0, duration, 0, len(spectrogram)))
+    mel.set(xlabel="Time (s)", ylabel="Mel band", title="Log Mel spectrogram", xlim=(0, duration))
     return fig
 
 
-def main() -> None:
-    st.set_page_config(
-        page_title="EchoVerify: Audio Deepfake Screening",
-        layout="wide",
-    )
+def show_result(result: dict, predictor: ReviewPredictor) -> None:
+    """Display decision, scores, and acoustic views."""
+    decision = result["decision"]
+    message = {
+        "Synthetic cues flagged": "Review the recording's source and provenance before acting on this flag.",
+        "Low synthetic score": "The score fell below the review range. Verify the source independently.",
+        "Needs review": "The score fell inside the review range. Check the source or try a clearer excerpt.",
+    }.get(decision, "Review the recording independently.")
+
+    if decision == "Synthetic cues flagged":
+        st.error(f"### {decision}")
+    elif decision == "Needs review":
+        st.warning(f"### {decision}")
+    else:
+        st.success(f"### {decision}")
+
+    st.write(message)
+
+    col1, col2, col3 = st.columns(3)
+    col1.metric("Synthetic Speech Score", f"{result['score']:.4f}")
+    policy = predictor.policy
+    col2.metric("Review Range", f"[{policy.lower_cutoff:.3f}, {policy.upper_cutoff:.3f})")
+    col3.metric("Binary Threshold", f"{policy.binary_cutoff:.4f}")
+
+    st.caption("Scores are uncalibrated model outputs. Scores within the review range require human or secondary verification.")
+
+    with st.expander("Inspect audio and model scores", expanded=True):
+        raw_tab, trimmed_tab = st.tabs(["Raw view", "Trimmed view"])
+        for tab, mode in ((raw_tab, "raw"), (trimmed_tab, "trimmed")):
+            with tab:
+                view = result[mode]
+                sil = view["silence_metadata"]
+                scol1, scol2, scol3, scol4 = st.columns(4)
+                scol1.metric("View Score", f"{view['raw_score']:.4f}")
+                scol2.metric("Raw Logit", f"{view['logit']:.3f}")
+                scol3.metric("Leading Quiet", f"{sil['lead_silence_sec']:.2f} s")
+                scol4.metric("Trailing Quiet", f"{sil['trail_silence_sec']:.2f} s")
+
+                fig = plot_audio(view, getattr(predictor, mode).prep_config.sample_rate)
+                st.pyplot(fig)
+                plt.close(fig)
+
+
+def get_default_paths() -> Tuple[Path, Path, Path]:
+    """Resolve raw checkpoint, trimmed checkpoint, and review policy paths."""
+    names = ("ECHOVERIFY_RAW_CHECKPOINT", "ECHOVERIFY_TRIMMED_CHECKPOINT", "ECHOVERIFY_REVIEW_POLICY")
+    if all(os.environ.get(name) for name in names):
+        return tuple(Path(os.environ[name]) for name in names)
+
+    candidates = [
+        # Full training run
+        (
+            REPO_ROOT / "checkpoints/full_training/raw/best_model.pt",
+            REPO_ROOT / "checkpoints/full_training/trimmed/best_model.pt",
+            REPO_ROOT / "results/full_training/fusion/review_policy.json",
+        ),
+        # Subset baseline run
+        (
+            REPO_ROOT / "checkpoints/raw/best_model.pt",
+            REPO_ROOT / "checkpoints/trimmed/best_model.pt",
+            REPO_ROOT / "results/subset_fusion/review_policy.json",
+        ),
+        # Fallback from run_outputs
+        (
+            REPO_ROOT / "EchoVerify_run_outputs/checkpoints/raw/best_model.pt",
+            REPO_ROOT / "EchoVerify_run_outputs/checkpoints/trimmed/best_model.pt",
+            REPO_ROOT / "results/subset_fusion/review_policy.json",
+        ),
+    ]
+
+    for candidate in candidates:
+        if all(path.is_file() for path in candidate):
+            return candidate
+
+    return candidates[0]
+
+
+def main():
+    st.set_page_config(page_title="EchoVerify", layout="wide", initial_sidebar_state="expanded")
+    st.markdown("""
+    <style>
+    .stMainBlockContainer {max-width: 1120px; padding-top: 3.2rem;}
+    h1 {letter-spacing: -0.05em;}
+    [data-testid="stVerticalBlockBorderWrapper"] {border-radius: 16px;}
+    </style>
+    """, unsafe_allow_html=True)
 
     st.title("EchoVerify")
     st.markdown(
@@ -86,168 +161,130 @@ def main() -> None:
     )
 
     st.caption(
-        "**Screening Disclaimer:** EchoVerify is an experimental research and screening tool. "
+        "Screening Disclaimer: EchoVerify is an experimental research and screening tool. "
         "Scores are uncalibrated model outputs and do not constitute definitive forensic certification. "
         "Always corroborate results with independent source and context verification."
     )
 
-    # Sidebar settings
+    # Sidebar: Model configuration
     st.sidebar.header("Model Configuration")
-    checkpoint_default = "checkpoints/best_model.pt"
-    checkpoint_input = st.sidebar.text_input("Checkpoint Path", value=checkpoint_default)
 
-    predictor = load_predictor(checkpoint_input)
-
-    if predictor is None:
-        st.sidebar.warning(f"No checkpoint found at `{checkpoint_input}`.")
-        st.info(
-            f"**No trained checkpoint loaded (`{checkpoint_input}`).**\n\n"
-            "To train a model checkpoint on ASVspoof 2019 LA, run:\n"
-            "```bash\n"
-            "python src/train.py --data-root /path/to/ASVspoof2019_LA --mode raw\n"
-            "```\n"
-            "Or run a fast smoke test:\n"
-            "```bash\n"
-            "python src/train.py --data-root /path/to/ASVspoof2019_LA --smoke-run\n"
-            "```"
-        )
-    else:
-        st.sidebar.success("Model checkpoint active")
-        st.sidebar.markdown(f"**Operating Threshold:** `{predictor.operating_threshold:.4f}`")
-        st.sidebar.markdown(f"**Preprocessing Mode:** `{predictor.prep_config.mode}`")
-        st.sidebar.markdown(f"**Target Duration:** `{predictor.prep_config.target_duration_sec}s`")
-
-    # Audio input
-    st.subheader("1. Audio Input")
-    uploaded_file = st.file_uploader(
-        "Upload audio clip (WAV, FLAC, or MP3)",
-        type=["wav", "flac", "mp3"],
-        help="Audio is processed in memory and never retained on disk.",
+    full_paths = (
+        REPO_ROOT / "checkpoints/full_training/raw/best_model.pt",
+        REPO_ROOT / "checkpoints/full_training/trimmed/best_model.pt",
+        REPO_ROOT / "results/full_training/fusion/review_policy.json",
+    )
+    subset_paths = (
+        REPO_ROOT / "checkpoints/raw/best_model.pt",
+        REPO_ROOT / "checkpoints/trimmed/best_model.pt",
+        REPO_ROOT / "results/subset_fusion/review_policy.json",
     )
 
-    if uploaded_file is not None:
-        file_bytes = uploaded_file.getvalue()
-        if len(file_bytes) == 0:
-            st.error("Uploaded file is empty (0 bytes). Please upload a valid audio file.")
-            return
+    suite_options = []
+    if all(p.is_file() for p in full_paths):
+        suite_options.append("Full Training (Official Eval)")
+    if all(p.is_file() for p in subset_paths):
+        suite_options.append("Subset Baseline")
+    suite_options.append("Custom Paths")
 
-        # Safe audio playback (handles unknown MIME types robustly)
-        st.audio(file_bytes)
-        st.write(f"**File:** `{uploaded_file.name}` | **Size:** {len(file_bytes):,} bytes")
+    suite_choice = st.sidebar.selectbox("Model Suite", suite_options, index=0)
 
-        if predictor is None:
-            st.warning("Cannot run screening without a loaded model checkpoint. Please configure a valid checkpoint in the sidebar.")
-            return
+    if suite_choice == "Full Training (Official Eval)":
+        paths = full_paths
+    elif suite_choice == "Subset Baseline":
+        paths = subset_paths
+    else:
+        defaults = get_default_paths()
+        raw_input = st.sidebar.text_input("Raw Checkpoint", value=str(defaults[0]))
+        trimmed_input = st.sidebar.text_input("Trimmed Checkpoint", value=str(defaults[1]))
+        policy_input = st.sidebar.text_input("Review Policy", value=str(defaults[2]))
+        paths = (Path(raw_input), Path(trimmed_input), Path(policy_input))
 
-        # Run inference using shared predictor
-        with st.spinner("Analyzing audio with EchoVerify..."):
-            try:
-                result = predictor.predict(file_bytes)
-            except ValueError as ve:
-                st.error(f"Audio processing error: {ve}")
-                return
-            except Exception as e:
-                st.error(f"Unreadable audio file or unsupported encoding: {e}")
-                return
+    predictor: Optional[ReviewPredictor] = None
+    revisions = None
+    missing_paths = [p for p in paths if not p.is_file()]
 
-        # Display Screening Results
-        st.subheader("2. Screening Result")
+    if missing_paths:
+        st.sidebar.error("One or more model files were not found:")
+        for mp in missing_paths:
+            st.sidebar.code(str(mp))
+        st.info("Model files are missing. Check the sidebar paths or run the training and review policy pipeline.")
+    else:
+        try:
+            revisions = tuple((p.stat().st_mtime_ns, p.stat().st_size) for p in paths)
+            predictor = load_predictor(*paths, revisions)
+            st.sidebar.success("Model suite loaded successfully.")
+            st.sidebar.caption(
+                f"Review cutoffs: {predictor.policy.lower_cutoff:.3f} - {predictor.policy.upper_cutoff:.3f}\n\n"
+                f"Binary threshold: {predictor.policy.binary_cutoff:.3f}"
+            )
+        except Exception as error:
+            st.error(f"EchoVerify could not load the model suite: {error}")
+            st.sidebar.code(str(error))
 
-        is_synth = result["is_synthetic"]
-        score = result["raw_score"]
-        threshold = result["operating_threshold"]
-        margin = result["margin_from_threshold"]
+    inputs, findings = st.columns([1, 1], gap="large")
+    with inputs:
+        with st.container(border=True):
+            st.subheader("Audio recording")
+            upload = st.file_uploader(
+                "Choose a WAV, FLAC, or MP3 recording",
+                type=["wav", "flac", "mp3", "ogg"]
+            )
+            st.caption("Up to 60 seconds and 25 MB. Choose a clip with clear speech.")
+            content = None
+            upload_key = None
+            if upload is not None:
+                try:
+                    content = upload.getvalue()
+                    metadata = validate_audio(content)
+                except ValueError as error:
+                    st.error(str(error))
+                    content = None
+                if content is not None:
+                    upload_key = (hashlib.sha256(content).hexdigest(), paths, revisions)
+                    st.caption(f"{metadata.duration:.1f} s · {metadata.samplerate:,} Hz · {metadata.format}")
+                    mime = "audio/flac" if metadata.format == "FLAC" else ("audio/mp3" if metadata.format == "MP3" else "audio/wav")
+                    st.audio(content, format=mime)
+            analyze = st.button(
+                "Analyze recording",
+                type="primary",
+                disabled=content is None or predictor is None,
+            )
 
-        col1, col2, col3, col4 = st.columns(4)
-        with col1:
-            if is_synth:
-                st.error(f"### {result['prediction'].upper()}")
+    if st.session_state.get("analysis_key") != upload_key:
+        st.session_state.pop("analysis", None)
+        st.session_state["analysis_key"] = upload_key
+
+    with findings:
+        with st.container(border=True):
+            st.caption("SCREENING RESULT")
+            if analyze:
+                with st.spinner("Analyzing both audio views..."):
+                    try:
+                        st.session_state["analysis"] = predictor.predict(content)
+                    except (ValueError, RuntimeError) as error:
+                        st.session_state.pop("analysis", None)
+                        st.error(f"Could not analyze this clip. Try a clear speech excerpt. {error}")
+            if "analysis" in st.session_state:
+                show_result(st.session_state["analysis"], predictor)
             else:
-                st.success(f"### {result['prediction'].upper()}")
-        with col2:
-            st.metric(
-                label="Raw Synthetic Score",
-                value=f"{score:.4f}",
-                delta=f"{margin:+.4f} vs threshold",
-                help="Uncalibrated model score in [0.0, 1.0]. Higher values indicate synthetic patterns.",
-            )
-        with col3:
-            st.metric(
-                label="Decision Threshold",
-                value=f"{threshold:.4f}",
-                help="Fixed operating threshold determined strictly on Development data.",
-            )
-        with col4:
-            st.metric(
-                label="Raw Logit",
-                value=f"{result['logit']:.4f}",
-            )
+                st.subheader("Awaiting analysis")
+                st.write("Choose a recording and select Analyze recording to see its score and review status.")
 
-        # Context & Corroboration banner
-        bm = result.get("benchmark_metrics")
-        genuine_fpr_text = ""
-        if bm and "genuine_speech_fpr" in bm:
-            genuine_fpr_text = (
-                f" On the development benchmark, this model's genuine-speech false-positive rate is "
-                f"**{bm['genuine_speech_fpr'] * 100:.1f}%** (genuine clips flagged as synthetic)."
-            )
-
-        if is_synth:
-            st.warning(
-                f"**Screening Note:** The model flagged synthetic acoustic cues.{genuine_fpr_text} "
-                "Do not rely solely on this automated score; verify contextual authenticity."
-            )
-        else:
-            st.info(
-                f"**Screening Note:** The model classified this recording as genuine speech.{genuine_fpr_text} "
-                "Synthetic attacks using unseen techniques or heavy compression may evade detection."
-            )
-
-        # Silence Analysis
-        sil = result["silence_metadata"]
-        with st.expander("Silence Edge Audit & Metadata", expanded=False):
-            scol1, scol2, scol3, scol4 = st.columns(4)
-            scol1.metric("Leading Silence", f"{sil['lead_silence_sec']:.3f} s")
-            scol2.metric("Trailing Silence", f"{sil['trail_silence_sec']:.3f} s")
-            scol3.metric("Edge Silence", f"{sil['edge_silence_sec']:.3f} s")
-            scol4.metric("Active Speech", f"{sil['active_sec']:.3f} s")
-            st.caption(
-                "In ASVspoof 2019 LA, silence duration can act as an unintended shortcut. "
-                "EchoVerify audits these silence edges."
-            )
-
-        # Visualizations
-        st.subheader("3. Acoustic Visualizations")
-        fig = plot_waveform_and_spectrogram(
-            result["processed_waveform"],
-            result["log_mel_spectrogram"],
-            sr=predictor.prep_config.sample_rate,
+    st.caption("Research prototype. Audio is processed on the app's host. This app does not write uploads to disk.")
+    with st.expander("How to interpret a screening result"):
+        st.write(
+            "EchoVerify evaluates both the raw input and an edge-trimmed view to audit boundary silence shortcuts. "
+            "Scores near the decision boundary fall into the 'Needs review' range. Always corroborate automated results "
+            "with independent source verification, as background noise, recording conditions, and unseen synthesis techniques "
+            "can shift classifier scores."
         )
-        st.pyplot(fig)
-        plt.close(fig)
-
-        # Benchmark Metrics
-        if bm:
-            with st.expander("Benchmark Evidence (Dev Partition)", expanded=False):
-                bcol1, bcol2, bcol3, bcol4 = st.columns(4)
-                bcol1.metric("Equal Error Rate (EER)", f"{bm.get('eer')}")
-                bcol2.metric("ROC-AUC", f"{bm.get('roc_auc')}")
-                bcol3.metric("Accuracy", f"{bm.get('accuracy')}")
-                bcol4.metric("Genuine Speech FPR", f"{bm.get('genuine_speech_fpr')}")
-                st.json(bm)
 
 
 if __name__ == "__main__":
-    # Check if executed under Streamlit runner
-    try:
-        from streamlit.runtime.scriptrunner import get_script_run_ctx
-        has_context = get_script_run_ctx() is not None
-    except Exception:
-        has_context = False
+    from streamlit.runtime.scriptrunner import get_script_run_ctx
 
-    if not has_context:
-        # User executed `python ui/app.py` directly (e.g. from IDE Run button)
-        # Automatically launch under `streamlit run` for a seamless experience
+    if get_script_run_ctx(suppress_warning=True) is None:
         app_file = str(Path(__file__).resolve())
         print(f"Starting Streamlit server for EchoVerify: {app_file}")
         sys.exit(subprocess.call([sys.executable, "-m", "streamlit", "run", app_file]))
