@@ -61,4 +61,7 @@ REVISED_PLAN.md
 EchoVerify_run_outputs/
 EchoVerify_experiment_results/
 
+# Placement audit smoke-test outputs (untrained weights, not real results)
+results/placement_audit_smoke/
+
 

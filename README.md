@@ -21,7 +21,7 @@ python -m pip install -r requirements.txt
 python -m streamlit run ui/app.py --server.address 127.0.0.1 --server.maxUploadSize 25
 ```
 
-Open [the local app](http://localhost:8501), choose a WAV or FLAC file, and select **Analyze recording**. The app accepts up to 60 seconds and 25 MB. It reports **Low synthetic score**, **Needs review**, or **Synthetic cues flagged** and provides plots for both model inputs. Set `ECHOVERIFY_RAW_CHECKPOINT`, `ECHOVERIFY_TRIMMED_CHECKPOINT`, or `ECHOVERIFY_REVIEW_POLICY` to use alternate local paths.
+Open [the local app](http://localhost:8501) and select **Analyze audio**. Upload a WAV, FLAC, MP3, or OGG file and select **Analyze recording**. The app accepts up to 60 seconds and 25 MB. It reports **Low synthetic score**, **Needs review**, or **Synthetic cues flagged** and provides waveform and spectrogram views for both model inputs. Set `ECHOVERIFY_RAW_CHECKPOINT`, `ECHOVERIFY_TRIMMED_CHECKPOINT`, and `ECHOVERIFY_REVIEW_POLICY` together to prefill alternate paths under **Custom Paths** in the sidebar.
 
 ## Full dataset results
 
@@ -70,6 +70,18 @@ python -m src.refine --results-root "$RUN" --output-dir "$RUN/fusion" --skip-pla
 ```
 
 To view the full data results in the notebook, set `ECHOVERIFY_FULL_RUN` to `results/full_training`. To serve the full data models, point `ECHOVERIFY_RAW_CHECKPOINT` and `ECHOVERIFY_TRIMMED_CHECKPOINT` to the new weights under `checkpoints/full_training/` and `ECHOVERIFY_REVIEW_POLICY` to `results/full_training/fusion/review_policy.json`.
+
+## Optional transcription and review export
+
+`python -m src.transcribe_review` runs the same review predictor as Streamlit and transcribes the recording with a local Whisper model. FFmpeg decodes the transcription input to mono, 16 kHz audio in memory. Screening uses the original recording with the saved model preprocessing, so the benchmark remains comparable.
+
+Install FFmpeg on PATH and run `python -m pip install openai-whisper` in the EchoVerify environment. The first run downloads the selected Whisper model if it is uncached.
+
+```bash
+python -m src.transcribe_review recording.wav
+```
+
+The command prints a JSON report containing the transcript, audio metadata, and screening result. To save these fields in the `echoverify.reviews` MongoDB collection, install `pymongo>=4.2`, configure `ECHOVERIFY_MONGODB_URI` in your shell, and add `--save`. The MongoDB record contains no audio bytes. Transcripts may still contain sensitive information. Save only recordings you have permission to retain and use an access-controlled database. The Streamlit app continues to provide screening without transcription or a database.
 
 ## Project files
 

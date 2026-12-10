@@ -377,6 +377,351 @@ def test_end_to_end_inference():
         shutil.rmtree(temp_dir)
 
 
+def test_placement_audit_smoke():
+    """Smoke test: placement_audit produces both tracks and all required output files."""
+    print("[TEST] Running placement audit smoke test (both tracks)...")
+    import shutil
+    import tempfile
+    from src.placement_audit import run as audit_run, _build_parser
+
+    temp_dir = Path(tempfile.mkdtemp())
+    try:
+        parser = _build_parser()
+        args = parser.parse_args([
+            "--smoke-test",
+            "--output-dir", str(temp_dir),
+            "--per-class", "2",
+            "--noise-donors", "2",
+            "--seed", "7",
+            "--batch-size", "4",   # small batch to exercise batching logic
+        ])
+        audit_run(args)
+
+        # --- Required output files (fix #1 and #2: controlled + app tracks) ---
+        required = [
+            # controlled-input CNN
+            "cnn_scores.csv",
+            "cnn_summary.csv",
+            "cnn_flip_rates.png",
+            # controlled-input fusion (fix #1: renamed)
+            "controlled_fusion_scores.csv",
+            "controlled_fusion_summary.csv",
+            "controlled_fusion_outcome_change_rates.png",
+            # deployed-app track (fix #2: new)
+            "app_scores.csv",
+            "app_summary.csv",
+            "app_outcome_change_rates.png",
+            # shared
+            "noise_vs_zeros_scores.csv",
+            "noise_vs_zeros_summary.csv",
+            "eligibility_screen.csv",
+            "noise_donors.csv",
+            "audit_config.json",
+        ]
+        for fname in required:
+            assert (temp_dir / fname).exists(), f"Missing expected output: {fname}"
+
+        # --- CNN scores ---
+        cnn = pd.read_csv(temp_dir / "cnn_scores.csv")
+        expected_models = {"subset-raw", "full-raw", "full-trimmed"}
+        assert set(cnn.model.unique()) == expected_models, (
+            f"Models in cnn_scores: {set(cnn.model.unique())}"
+        )
+        # 3 models x 2 clips/class x 2 classes x 2 backgrounds x 3 positions = 72
+        expected_cnn_rows = 3 * 2 * 2 * 2 * 3
+        assert len(cnn) == expected_cnn_rows, (
+            f"Expected {expected_cnn_rows} cnn_scores rows, got {len(cnn)}"
+        )
+        for col in ("model", "utt_id", "label", "background_type",
+                    "leading_seconds", "score", "logit", "threshold", "prediction"):
+            assert col in cnn.columns, f"Missing CNN column: {col}"
+        assert set(cnn.background_type.unique()) == {"zeros", "recorded_noise"}
+        assert set(cnn.leading_seconds.unique()) == {0.1, 0.5, 0.9}
+        assert cnn.score.between(0.0, 1.0).all(), "CNN scores must be in [0, 1]"
+        assert cnn.prediction.isin([0, 1]).all(), "Predictions must be 0 or 1"
+
+        # --- Controlled-input fusion scores (fix #1: renamed from fusion_scores.csv) ---
+        ctrl = pd.read_csv(temp_dir / "controlled_fusion_scores.csv")
+        expected_ctrl_rows = 2 * 2 * 2 * 3   # clips/class * classes * backgrounds * positions
+        assert len(ctrl) == expected_ctrl_rows, (
+            f"Expected {expected_ctrl_rows} controlled_fusion rows, got {len(ctrl)}"
+        )
+        valid_outcomes = {"Low synthetic score", "Needs review", "Synthetic cues flagged"}
+        assert set(ctrl.outcome.unique()).issubset(valid_outcomes), (
+            f"Unexpected outcomes in controlled fusion: "
+            f"{set(ctrl.outcome.unique()) - valid_outcomes}"
+        )
+        assert ctrl.fusion_score.between(0.0, 1.0).all()
+
+        # --- Deployed-app track (fix #2) ---
+        app = pd.read_csv(temp_dir / "app_scores.csv")
+        expected_app_rows = expected_ctrl_rows
+        assert len(app) == expected_app_rows, (
+            f"Expected {expected_app_rows} app_scores rows, got {len(app)}"
+        )
+        for col in ("utt_id", "label", "background_type", "leading_seconds",
+                    "fusion_score", "outcome", "rejected", "rejection_reason"):
+            assert col in app.columns, f"Missing app column: {col}"
+        # Non-rejected rows should have valid outcomes or NaN
+        non_rejected = app[~app.rejected]
+        if not non_rejected.empty:
+            valid_app_outcomes = valid_outcomes | {"REJECTED"}
+            assert set(non_rejected.outcome.unique()).issubset(valid_outcomes), (
+                f"Non-rejected outcomes not in valid set: "
+                f"{set(non_rejected.outcome.unique()) - valid_outcomes}"
+            )
+
+        # --- Example WAV exports (fix #5: all 6 variants per class) ---
+        for label in (0, 1):
+            for btype in ("zeros", "recorded_noise"):
+                for lead in (0.1, 0.5, 0.9):
+                    fname = f"example_class{label}_{btype}_lead{lead:.1f}.wav"
+                    assert (temp_dir / fname).exists(), (
+                        f"Missing example WAV: {fname}"
+                    )
+
+        # --- Audit config ---
+        cfg = json.loads((temp_dir / "audit_config.json").read_text(encoding="utf-8"))
+        assert cfg["is_smoke_test"] is True
+        assert "output_files" in cfg
+        assert "deployed_app" in cfg["output_files"]
+        assert "controlled_fusion" in cfg["output_files"]
+
+        # --- CNN summary denominators ---
+        cnn_sum = pd.read_csv(temp_dir / "cnn_summary.csv")
+        assert "flip_rate" in cnn_sum.columns
+        assert "clips" in cnn_sum.columns
+        assert (cnn_sum.clips == 2).all(), "Summary clip counts should equal per_class=2"
+
+        # --- noise vs zeros ---
+        nvz = pd.read_csv(temp_dir / "noise_vs_zeros_scores.csv")
+        assert "noise_minus_zero_score" in nvz.columns
+        assert "prediction_changed" in nvz.columns
+
+        print("  [PASSED] Placement audit smoke test passed (both tracks).")
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+def test_placement_audit_batch_size_invariance():
+    """Fix #3: Scores and predictions must be identical for any batch size."""
+    print("[TEST] Running placement audit batch size invariance test...")
+    import shutil
+    import tempfile
+    from src.placement_audit import (
+        score_cnn_batch, score_controlled_fusion_batch,
+        build_smoke_dataset, build_all_variants, build_smoke_reviewer,
+        _build_parser,
+    )
+    from src.models.cnn import EchoVerifyCNN
+    from src.data.preprocessing import PreprocessConfig
+    from src.review_policy import ReviewPolicy
+
+    class _FakePred:
+        def __init__(self, mode):
+            self.operating_threshold = 0.5
+            self.device = torch.device("cpu")
+            self.model = EchoVerifyCNN(
+                sample_rate=16000, n_mels=64, n_fft=512, hop_length=160,
+            ).eval()
+            self.prep_config = PreprocessConfig(mode=mode)
+
+    policy = ReviewPolicy(
+        raw_weight=0.9, trimmed_weight=0.1, intercept=0.0,
+        binary_cutoff=0.516, lower_cutoff=0.248, upper_cutoff=0.574,
+    )
+    raw_pred = _FakePred("raw")
+    trimmed_pred = _FakePred("trimmed")
+
+    temp_dir = Path(tempfile.mkdtemp())
+    try:
+        selected, donors = build_smoke_dataset(temp_dir, seed=99, per_class=2, noise_donors=2)
+        descriptions, variants = build_all_variants(selected, donors)
+
+        # Score with large batch (single pass)
+        scores_big, logits_big = score_cnn_batch(raw_pred, variants, batch_size=len(variants))
+        # Score with batch_size=3 (multiple passes)
+        scores_small, logits_small = score_cnn_batch(raw_pred, variants, batch_size=3)
+
+        max_score_diff = float(np.abs(scores_big - scores_small).max())
+        max_logit_diff = float(np.abs(logits_big - logits_small).max())
+        assert max_score_diff < 1e-6, (
+            f"CNN scores differ across batch sizes: max diff = {max_score_diff:.2e}"
+        )
+        assert max_logit_diff < 1e-6, (
+            f"CNN logits differ across batch sizes: max diff = {max_logit_diff:.2e}"
+        )
+
+        # Predictions must be identical (not just scores)
+        preds_big = (scores_big >= 0.5).astype(int)
+        preds_small = (scores_small >= 0.5).astype(int)
+        assert np.array_equal(preds_big, preds_small), (
+            "Predictions differ across batch sizes!"
+        )
+
+        # Also check controlled-fusion batch invariance
+        fscores_big, decs_big = score_controlled_fusion_batch(
+            raw_pred, trimmed_pred, policy, variants, batch_size=len(variants)
+        )
+        fscores_small, decs_small = score_controlled_fusion_batch(
+            raw_pred, trimmed_pred, policy, variants, batch_size=3
+        )
+        max_fscore_diff = float(np.abs(fscores_big - fscores_small).max())
+        assert max_fscore_diff < 1e-6, (
+            f"Fusion scores differ across batch sizes: max diff = {max_fscore_diff:.2e}"
+        )
+        assert decs_big == decs_small, "Fusion decisions differ across batch sizes!"
+
+        print(f"  [PASSED] Batch size invariance verified "
+              f"(CNN max diff: {max_score_diff:.2e}, "
+              f"fusion max diff: {max_fscore_diff:.2e}).")
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+def test_placement_audit_app_consistency():
+    """Fix #4: Deployed-app audit must produce same result as direct ReviewPredictor.predict().
+
+    Uses real local checkpoints if present, otherwise uses smoke checkpoints.
+    Keeps real and smoke results clearly labelled.
+    """
+    print("[TEST] Running deployed-app audit consistency test...")
+    import shutil
+    import tempfile
+    from src.placement_audit import (
+        score_app_sequential, verify_app_consistency,
+        build_smoke_reviewer, make_variant,
+        SPEECH_SAMPLES, BACKGROUND_SAMPLES, SAMPLE_RATE,
+    )
+
+    REPO_ROOT_LOCAL = Path(__file__).resolve().parents[1]
+    real_raw = REPO_ROOT_LOCAL / "checkpoints" / "full_training" / "raw" / "best_model.pt"
+    real_trimmed = REPO_ROOT_LOCAL / "checkpoints" / "full_training" / "trimmed" / "best_model.pt"
+    real_policy = REPO_ROOT_LOCAL / "results" / "full_training" / "fusion" / "review_policy.json"
+    has_real = real_raw.exists() and real_trimmed.exists() and real_policy.exists()
+
+    # Build a small test variant (sine speech + zero background, centered)
+    t = np.arange(SPEECH_SAMPLES) / SAMPLE_RATE
+    speech = (0.3 * np.sin(2 * np.pi * 300.0 * t)).astype(np.float32)
+    background = np.zeros(BACKGROUND_SAMPLES, dtype=np.float32)
+    variant = make_variant(speech, background, 0.5)   # centered placement
+
+    temp_dir = Path(tempfile.mkdtemp())
+    try:
+        for ckpt_label, reviewer in [
+            ("smoke checkpoints",
+             build_smoke_reviewer(temp_dir / "smoke")),
+        ] + ([
+            ("real checkpoints",
+             __import__("src.predict", fromlist=["ReviewPredictor"]).ReviewPredictor(
+                 real_raw, real_trimmed, real_policy,
+             ))
+        ] if has_real else []):
+
+            # Score via score_app_sequential
+            app_results = score_app_sequential(reviewer, [variant])
+            assert len(app_results) == 1
+            app_r = app_results[0]
+
+            if app_r["rejected"]:
+                # Variant was rejected by preprocessor; skip comparison
+                print(f"    [{ckpt_label}] variant rejected: {app_r['rejection_reason']}")
+                continue
+
+            # Verify by calling ReviewPredictor.predict() directly
+            verify_app_consistency(
+                reviewer,
+                variant,
+                app_r["fusion_score"],
+                app_r["outcome"],
+                label=ckpt_label,
+            )
+            print(f"    [{ckpt_label}] score={app_r['fusion_score']:.6f}, "
+                  f"outcome={app_r['outcome']!r}  [consistent]")
+
+        print("  [PASSED] Deployed-app audit consistency verified.")
+    finally:
+        shutil.rmtree(temp_dir)
+
+
+def test_placement_audit_binary_cutoff_independence():
+    """Crossing the binary cutoff need not change the review outcome."""
+    from src.placement_audit import _summarize_threeway
+
+    scores = pd.DataFrame([
+        ("clip", "zeros", 0.5, 0, 0.80, "Needs review", False),
+        ("clip", "zeros", 0.1, 0, 0.90, "Needs review", False),
+        ("clip", "zeros", 0.9, 0, 0.99, "Synthetic cues flagged", False),
+    ], columns=[
+        "utt_id", "background_type", "leading_seconds", "label",
+        "fusion_score", "outcome", "rejected",
+    ])
+    summary = _summarize_threeway(scores, binary_cutoff=0.85).set_index("leading_seconds")
+    assert summary.loc[0.1, "binary_flip_rate"] == 1
+    assert summary.loc[0.1, "flag_change_rate"] == 0
+    assert summary.loc[0.1, "outcome_change_rate"] == 0
+    assert summary.loc[0.9, "flag_change_rate"] == 1
+    assert summary.loc[0.9, "outcome_change_rate"] == 1
+    print("  [PASSED] Audit binary cutoff is independent of the review cutoffs")
+
+
+def test_optional_transcription_review():
+    """Exercise the CLI contract without model downloads or a database connection."""
+    from contextlib import redirect_stdout
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock, Mock, patch
+
+    from src import transcribe_review
+
+    content = b"test audio"
+    pcm = np.zeros(32_000, dtype="<f4").tobytes()
+    predictor = Mock(
+        policy=SimpleNamespace(binary_cutoff=0.84, lower_cutoff=0.42, upper_cutoff=0.98),
+    )
+    predictor.predict.return_value = {"decision": "Needs review", "score": 0.8}
+    transcriber = Mock()
+    transcriber.transcribe.return_value = {"text": " Sample text. ", "language": "en"}
+    whisper = SimpleNamespace(load_model=Mock(return_value=transcriber))
+    client = MagicMock()
+    collection = client.__enter__.return_value["echoverify"]["reviews"]
+    collection.insert_one.return_value.inserted_id = "test-id"
+    mongo = SimpleNamespace(MongoClient=Mock(return_value=client))
+    mongo_errors = SimpleNamespace(PyMongoError=RuntimeError)
+
+    with tempfile.TemporaryDirectory() as directory:
+        audio_path = Path(directory) / "sample.wav"
+        audio_path.write_bytes(content)
+        argv = ["transcribe_review", str(audio_path)]
+        with (
+            patch.dict(sys.modules, {"whisper": whisper, "pymongo": mongo, "pymongo.errors": mongo_errors}),
+            patch.dict("os.environ", {"ECHOVERIFY_MONGODB_URI": "mongodb://test"}),
+            patch.object(transcribe_review, "ReviewPredictor", return_value=predictor),
+            patch.object(transcribe_review.subprocess, "run", return_value=SimpleNamespace(stdout=pcm)) as ffmpeg,
+            patch.object(sys, "argv", argv),
+            redirect_stdout(io.StringIO()) as output,
+        ):
+            transcribe_review.main()
+            document = json.loads(output.getvalue())
+            mongo.MongoClient.assert_not_called()
+            predictor.predict.assert_called_once_with(content)
+            assert ffmpeg.call_args.kwargs["input"] == content
+            standardized = transcriber.transcribe.call_args.args[0]
+            assert standardized.size == 32_000 and standardized.dtype == np.float32
+            assert document["audio"]["duration_seconds"] == 2
+            assert document["transcript"]["text"] == "Sample text."
+            assert document["screening"]["outcome"] == "Needs review"
+
+            argv.append("--save")
+            transcribe_review.main()
+            collection.insert_one.assert_called_once()
+            saved = collection.insert_one.call_args.args[0]
+            assert saved["transcript"] == document["transcript"]
+            assert saved["audio"] == document["audio"]
+            assert saved["screening"] == document["screening"]
+            assert saved["created_at"].tzinfo is not None
+    print("  [PASSED] Optional transcription review and explicit MongoDB save contract")
+
+
 if __name__ == "__main__":
     test_regression_spectrogram_batch_independence()
     test_regression_silence_boundaries()
@@ -386,4 +731,9 @@ if __name__ == "__main__":
     test_stratified_manifest()
     test_cnn_architecture()
     test_end_to_end_inference()
+    test_placement_audit_smoke()
+    test_placement_audit_batch_size_invariance()
+    test_placement_audit_app_consistency()
+    test_placement_audit_binary_cutoff_independence()
+    test_optional_transcription_review()
     print("\nALL ECHOVERIFY PIPELINE & REGRESSION TESTS PASSED SUCCESSFULLY! [OK]")

@@ -1,0 +1,41 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EchoVerify landing preview</title>
+<style>
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:#e5e4e0;color:#1d1d1d;font:16px/1.55 "Segoe UI",sans-serif}nav,main{max-width:1260px;margin:auto;padding:0 26px}nav{height:76px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #cbc9c2}a{color:inherit;text-decoration:none}.brand{font-size:24px;font-weight:650;letter-spacing:-.07em}.action{display:inline-block;background:#1d1d1d;color:white;border-radius:100px;padding:11px 19px;font-size:14px;transition:transform .2s}.action:hover{transform:translateY(-3px)}.hero{display:grid;grid-template-columns:1.12fr 1fr;align-items:center;min-height:545px;gap:18px}.intro{z-index:1;animation:enter .65s ease both}h1{font-size:clamp(56px,8vw,112px);font-weight:400;line-height:.96;letter-spacing:-.092em;margin:0 0 22px}.intro p{font-size:18px;max-width:375px;margin:0 0 26px;color:#4a4740}.art{height:400px;position:relative;display:grid;place-items:center;isolation:isolate}.orbit,.light{position:absolute;inset:8%;border-radius:50%}.orbit{border:1px dashed #aaa79d;transform:rotate(-24deg)}.orbit:nth-child(2){inset:15%;transform:rotate(28deg)}.light{background:radial-gradient(ellipse at 29% 39%,#f5a5ca,transparent 56%),radial-gradient(ellipse at 73% 65%,#8fc9ee,transparent 58%),radial-gradient(ellipse at 62% 23%,#f5db68,transparent 53%);filter:blur(29px);animation:glow 8s ease-in-out infinite alternate}.wave{position:relative;display:flex;align-items:center;gap:clamp(2px,.4vw,5px);transform:rotate(-8deg);height:165px}.wave i{width:clamp(2px,.4vw,5px);height:var(--size);background:#272225;border-radius:9px;animation:signal 2.9s ease-in-out infinite alternate;animation-delay:var(--delay)}
+.workspace{background:#f1f0ec;border:1px solid #cbc9c2;border-radius:16px;overflow:hidden;display:grid;grid-template-columns:1.45fr 1fr;scroll-margin:20px}.case,.result{padding:28px}.result{border-left:1px solid #cbc9c2;background:#f8f7f3}h2{font-size:28px;font-weight:500;line-height:1.15;letter-spacing:-.05em;margin:0 0 10px}p{margin:0 0 16px}button{background:transparent;color:#1d1d1d;border:1px solid #cbc9c2;border-radius:98px;font:inherit;font-size:14px;padding:6px 13px;cursor:pointer}button[aria-pressed=true]{color:white;background:#1d1d1d;border-color:#1d1d1d}button+button{margin-left:4px}.score{font-size:40px;font-variant-numeric:tabular-nums;letter-spacing:-.06em}.status{font-weight:650;margin-bottom:5px}.note{font-size:13px;color:#555149;margin:14px 0 40px}.preview-line{margin:18px 0 0;height:28px;border-bottom:1px solid #d0cac6;display:flex;gap:3px;align-items:center;overflow:hidden}.preview-line i{width:3px;height:var(--size);background:#79696d;border-radius:5px;flex:none;transition:height .2s}:focus-visible{outline:2px solid #463066;outline-offset:4px}
+@keyframes enter{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:translateY(0)}}@keyframes signal{from{transform:scaleY(.75)}to{transform:scaleY(1.13)}}@keyframes glow{from{transform:translate(-5%,0) scale(.95)}to{transform:translate(5%,3%) rotate(14deg) scale(1.07)}}
+@media(max-width:690px){nav,main{padding:0 18px}.hero,.workspace{grid-template-columns:1fr}.hero{padding:40px 0 10px;gap:0}.art{height:240px}.case,.result{padding:22px}.result{border-left:0;border-top:1px solid #cbc9c2}h1{font-size:clamp(52px,12vw,82px)}}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style><body><nav><a class="brand" href="#">EchoVerify</a><a class="action" href="#demo">Try the demo ↗</a></nav><main>
+<section class="hero"><div class="intro"><h1>Screen audio for<br>synthetic speech.</h1><p>Explore how EchoVerify scores recordings and when it flags them for a closer look.</p><a class="action" href="#demo">See an example ↓</a></div><div class="art" aria-hidden="true"><div class="orbit"></div><div class="orbit"></div><div class="light"></div><div class="wave"></div></div></section>
+<section class="workspace" id="demo" aria-label="Interactive screening example"><div class="case"><h2>Same speech, different placement</h2><p>Compare two versions of a synthetic clip from the placement audit. Change how much background comes before the speech.</p><button type="button" data-lead="11" aria-pressed="true">0.5 s lead</button><button type="button" data-lead="3" aria-pressed="false">0.1 s lead</button><div class="preview-line" aria-hidden="true"></div></div><div class="result" aria-live="polite"><h2>Screening result</h2><div class="score">0.67650</div><div class="status">Needs review</div><p class="explanation">Review the clip before drawing a conclusion.</p></div></section><p class="note">Design preview with saved audit scores. The waveforms are illustrative.</p></main>
+<script>
+const wave=document.querySelector(".wave");
+const mini=document.querySelector(".preview-line");
+function addBar(parent,size,delay){
+ const bar=document.createElement("i");
+ bar.style.setProperty("--size",size+"px");
+ bar.style.setProperty("--delay",delay+"s");
+ return parent.appendChild(bar);
+}
+for(let index=0;index<62;index++){
+ const envelope=Math.pow(Math.sin(index/61*Math.PI),1.3);
+ const texture=.26+.44*Math.abs(Math.sin(index*.44))+.30*Math.abs(Math.cos(index*1.78));
+ addBar(wave,7+envelope*141*texture,-index*.079);
+}
+const samples=Array.from({length:72},()=>addBar(mini,3,0));
+const buttons=[...document.querySelectorAll("button[data-lead]")];
+function show(lead){
+ const early=lead===3;
+ for(const button of buttons){button.setAttribute("aria-pressed",String(Number(button.dataset.lead)===lead));}
+ document.querySelector(".score").textContent=early?"0.98535":"0.67650";
+ document.querySelector(".status").textContent=early?"Synthetic cues flagged":"Needs review";
+ document.querySelector(".explanation").textContent=early?"The model found stronger synthetic cues in this version.":"Review the clip before drawing a conclusion.";
+ samples.forEach((bar,index)=>{
+   const time=index-lead;
+   const envelope=time>=0&&time<46?Math.sin(time/46*Math.PI):0;
+   bar.style.setProperty("--size",3+22*envelope*(.2+.8*Math.abs(Math.sin(time*.79)))+"px");
+ });
+}
+for(const button of buttons){button.addEventListener("click",()=>show(Number(button.dataset.lead)));}
+show(11);
+</script></body></html>
